@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { asJson, olGet, olPostJson, expectOk } from "../api/http.js";
+import { joinDoc } from "../api/socket.js";
 import { docPathById, getActiveProject } from "../session/activeProject.js";
 import type { CommentThread, ThreadsByIdResponse, RangesResponse } from "../api/commentTypes.js";
 import { logger } from "../util/logger.js";
@@ -20,13 +21,31 @@ interface EnrichedThread {
   full_thread?: CommentThread;
 }
 
+export async function readCommentRanges(
+  response: Response,
+  docIds: Iterable<string>,
+  loadDoc: (id: string) => Promise<{ ranges: unknown }> = joinDoc,
+): Promise<RangesResponse> {
+  if (response.status !== 404 && response.status !== 405) {
+    return asJson<RangesResponse>(response, "GET /ranges");
+  }
+  // Some self-hosted versions expose ranges only through the document socket.
+  const ranges: RangesResponse = [];
+  for (const id of docIds) {
+    const doc = await loadDoc(id);
+    ranges.push({ id, ranges: doc.ranges && typeof doc.ranges === "object"
+      ? doc.ranges as NonNullable<RangesResponse[number]["ranges"]> : {} });
+  }
+  return ranges;
+}
+
 async function fetchThreadsEnriched(projectId: string, docPaths: Map<string, string>): Promise<EnrichedThread[]> {
   const [threadsRes, rangesRes] = await Promise.all([
     olGet(`project/${projectId}/threads`),
     olGet(`project/${projectId}/ranges`),
   ]);
   const threads = await asJson<ThreadsByIdResponse>(threadsRes, "GET /threads");
-  const ranges = await asJson<RangesResponse>(rangesRes, "GET /ranges");
+  const ranges = await readCommentRanges(rangesRes, docPaths.keys());
 
   // Map thread_id -> {doc_id, op}
   const threadAnchors = new Map<string, { doc_id: string; p: number; c: string }>();
